@@ -88,6 +88,9 @@ for shot in shots:
             item.update(head_anchor_world=(sh+2*new_hr*up).tolist(),animation_keyframe=True,frame_index=absolute,frame_name=cam['frame_name'],render_radius=float(new_rad),render_head_radius=float(new_hr),render_height=float(f.get('body_height_world',actors['proxy_convention']['height_world'])))
             tracks[tid][absolute]=item
     offset+=length
+from fragment_identity import reconcile
+tracks,report=reconcile(tracks,sam,shots,w/'frames',audit)
+save(p/'identity_check.json',report)
 for tid,frames in sorted(tracks.items()):
     known=sorted(frames)
     # Missing an entire shot: freeze the closest preceding world pose, or the first known pose.
