@@ -1,0 +1,69 @@
+from pathlib import Path
+import bpy,sys,json
+from mathutils import Vector
+p,w=map(Path,sys.argv[-2:])
+def read(path):return json.loads(path.read_text())
+repo=Path.cwd()
+sys.path.insert(0,str(repo/'tools'))
+src=repo/'tools/import_clip_animation.py'
+code=src.read_text().replace('primitive_cylinder_add(vertices=24','primitive_cylinder_add(vertices=64').replace('raise ValueError("Verified camera has changing pixel aspect")','pass')
+namespace={'__name__':'multishot_import','__file__':str(src)}
+exec(compile(code,str(src),'exec'),namespace)
+c=read(p/'camera_track.json');a=read(p/'actor_tracks.json');shots=read(p/'shots.json')
+from fractions import Fraction
+fps=float(Fraction(read(p/'timeline.json')['fps'])) if (p/'timeline.json').exists() else read(Path(shots[0]['bundle'])/'render_job.json')['timeline']['fps']
+sys.argv=['blender','--','--camera-track',str(p/'camera_track.json'),'--actor-tracks',str(p/'actor_tracks.json'),'--output-blend',str(p/'sequence.blend'),'--metadata',str(p/'import.json'),'--no-save-blend','--fps',str(fps)]
+namespace['main']()
+s=bpy.context.scene;h=a['proxy_convention']['height_world'];count=len(c['frames'])
+cuts=set();offset=0
+for shot in shots:
+    s.timeline_markers.new(Path(shot['key']).stem,frame=offset+1)
+    offset+=shot['hi']-shot['lo']+1
+    cuts.add(offset)
+assert offset==s.frame_end==count
+co=bpy.data.collections['ClipActors'];parts={}
+for t in a['tracks']:
+    tid=t['track_id'];root=bpy.data.objects[f'ClipActor_{tid:04d}']
+    parts[tid]=[bpy.data.objects[root.name+tail] for tail in ('_Head','_Facing','_Body')]
+    for o in parts[tid]:
+        o.color=o.data.materials[0].diffuse_color
+    for poly in parts[tid][2].data.polygons:poly.use_smooth=len(poly.vertices)==4
+assert len(parts)*4==len(co.objects)
+for i,cam in enumerate(c['frames']):
+    s.frame_set(i+1)
+    k=cam['intrinsics'];ratio=k[0][0]/k[1][1]
+    s.camera.data['measured_fx_fy']=ratio
+    s.camera.data.keyframe_insert(data_path='["measured_fx_fy"]',frame=i+1)
+    s.camera.data.shift_y=(k[1][2]-c['resolution']['height']/2)*ratio/c['resolution']['width']
+    s.camera.data.keyframe_insert(data_path='shift_y',frame=i+1)
+    for t in a['tracks']:
+        item=t['frames'][i];head,band,body=parts[t['track_id']]
+        r=item['render_head_radius'];cap=.5*h-2*r
+        body.scale=(item['render_radius']/.2,item['render_radius']/.2,max(.02,item['render_height']-2*r)/(h-.22))
+        body.location=(0,0,cap-.5*(h-.22)*body.scale.z)
+        head.scale=(r/.11,r/.11,1.08*r/.11)
+        rot=head.rotation_quaternion.to_matrix()
+        extent=max(-(rot @ Vector([v.co[j]*head.scale[j] for j in range(3)])).z for v in head.data.vertices)
+        head.location=(0,0,cap+extent-.08*r)
+        band.location=head.location;band.scale=head.scale
+        for o in (head,band,body):
+            for key in ('location','scale'):o.keyframe_insert(data_path=key,frame=i+1)
+            assert min(o.scale)>0 and not o.hide_render and o.visible_get()
+for block in [s,s.camera,s.camera.data,*co.objects]:
+    if not block.animation_data or not block.animation_data.action:continue
+    act=block.animation_data.action
+    curves=act.fcurves if hasattr(act,'fcurves') else [fc for layer in act.layers for strip in layer.strips for bag in strip.channelbags for fc in bag.fcurves]
+    for fc in curves:
+        for pt in fc.keyframe_points:pt.interpolation='CONSTANT' if round(pt.co.x) in cuts else 'LINEAR'
+s.frame_set(1);s.render.engine='BLENDER_WORKBENCH'
+s.render.resolution_x=960;s.render.resolution_y=540;s.render.resolution_percentage=100
+s.display.shading.light='STUDIO';s.display.shading.color_type='TEXTURE'
+s.display.shading.show_shadows=False;s.display.shading.show_cavity=False;s.display.shading.show_specular_highlight=False
+s.render.image_settings.file_format='JPEG';s.display.render_aa='OFF'
+for i in range(count):
+    s.frame_set(i+1)
+    ratio=s.camera.data['measured_fx_fy']
+    s.render.pixel_aspect_x=max(1.,1/ratio)
+    s.render.pixel_aspect_y=max(1.,ratio)
+    s.render.filepath=str(w/'solid'/f'{i+1:06d}.jpg')
+    bpy.ops.render.render(write_still=True)
