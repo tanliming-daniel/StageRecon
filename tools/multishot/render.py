@@ -1,6 +1,9 @@
 from pathlib import Path
+import math
 import bpy,sys,json
 from mathutils import Vector
+sys.path.insert(0,str(Path(__file__).resolve().parent))
+from fit_body_edge import fit_body_edge
 p,w=map(Path,sys.argv[-2:])
 def read(path):return json.loads(path.read_text())
 repo=Path.cwd()
@@ -60,10 +63,37 @@ s.render.resolution_x=960;s.render.resolution_y=540;s.render.resolution_percenta
 s.display.shading.light='STUDIO';s.display.shading.color_type='TEXTURE'
 s.display.shading.show_shadows=False;s.display.shading.show_cavity=False;s.display.shading.show_specular_highlight=False
 s.render.image_settings.file_format='JPEG';s.display.render_aa='OFF'
+band_shapes={t['track_id']:[tuple(v.co) for v in parts[t['track_id']][1].data.vertices]
+             for t in a['tracks'] if any('eye_band_offset' in f for f in t['frames'])}
 for i in range(count):
     s.frame_set(i+1)
     ratio=s.camera.data['measured_fx_fy']
     s.render.pixel_aspect_x=max(1.,1/ratio)
     s.render.pixel_aspect_y=max(1.,ratio)
+    for track in a['tracks']:
+        item=track['frames'][i]
+        tid=track['track_id']
+        if tid in band_shapes:
+            band=parts[tid][1]
+            shift=item.get('eye_band_offset',0.)
+            for vertex,(x,y,z) in zip(band.data.vertices,band_shapes[tid]):
+                radial=math.hypot(x,y)
+                radius=math.hypot(radial,z)
+                angle=math.atan2(z,radial)+shift
+                factor=radius*math.cos(angle)/max(radial,1e-8)
+                vertex.co=(x*factor,y*factor,radius*math.sin(angle))
+            band.data.update()
+        edge=item.get('visible_shoulder_edge')
+        if edge:
+            body=parts[track['track_id']][2]
+            cam_matrix=s.camera.calc_matrix_camera(bpy.context.evaluated_depsgraph_get(),
+                x=s.render.resolution_x,y=s.render.resolution_y,
+                scale_x=s.render.pixel_aspect_x,scale_y=s.render.pixel_aspect_y) @ s.camera.matrix_world.inverted()
+            gain,_,_=fit_body_edge(body,cam_matrix,edge,.68*item['render_head_radius']/item['render_radius'])
+            if gain<1.:
+                body.scale.x*=gain
+                body.scale.y*=gain
+                body.keyframe_insert(data_path='scale',frame=i+1)
+                bpy.context.view_layer.update()
     s.render.filepath=str(w/'solid'/f'{i+1:06d}.jpg')
     bpy.ops.render.render(write_still=True)
