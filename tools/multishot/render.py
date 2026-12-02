@@ -4,6 +4,7 @@ import bpy,sys,json
 from mathutils import Vector
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 from fit_body_edge import fit_body_edge
+from fit_furniture_depth import fit as fit_furniture_depth
 p,w=map(Path,sys.argv[-2:])
 def read(path):return json.loads(path.read_text())
 repo=Path.cwd()
@@ -13,9 +14,14 @@ code=src.read_text().replace('primitive_cylinder_add(vertices=24','primitive_cyl
 namespace={'__name__':'multishot_import','__file__':str(src)}
 exec(compile(code,str(src),'exec'),namespace)
 c=read(p/'camera_track.json');a=read(p/'actor_tracks.json');shots=read(p/'shots.json')
+actor_file=p/'actor_tracks.json'
+if any(t.get('furniture_occlusion_samples') for t in a['tracks']):
+    render_actor_file=w/'render_actor_tracks.json'
+    decisions=fit_furniture_depth(p,actors=a,output=render_actor_file)
+    if decisions:actor_file=render_actor_file
 from fractions import Fraction
 fps=float(Fraction(read(p/'timeline.json')['fps'])) if (p/'timeline.json').exists() else read(Path(shots[0]['bundle'])/'render_job.json')['timeline']['fps']
-sys.argv=['blender','--','--camera-track',str(p/'camera_track.json'),'--actor-tracks',str(p/'actor_tracks.json'),'--output-blend',str(p/'sequence.blend'),'--metadata',str(p/'import.json'),'--no-save-blend','--fps',str(fps)]
+sys.argv=['blender','--','--camera-track',str(p/'camera_track.json'),'--actor-tracks',str(actor_file),'--output-blend',str(p/'sequence.blend'),'--metadata',str(p/'import.json'),'--no-save-blend','--fps',str(fps)]
 namespace['main']()
 s=bpy.context.scene;h=a['proxy_convention']['height_world'];count=len(c['frames'])
 cuts=set();offset=0
@@ -42,7 +48,7 @@ for i,cam in enumerate(c['frames']):
     for t in a['tracks']:
         item=t['frames'][i];head,band,body=parts[t['track_id']]
         r=item['render_head_radius'];cap=.5*h-2*r
-        body.scale=(item['render_radius']/.2,item['render_radius']/.2,max(.02,item['render_height']-2*r)/(h-.22))
+        body.scale=(item['render_radius']/.2,item['render_radius']/.2,max(.02,item.get('render_lower_extent',item['render_height'])-2*r)/(h-.22))
         body.location=(0,0,cap-.5*(h-.22)*body.scale.z)
         head.scale=(r/.11,r/.11,1.08*r/.11)
         rot=head.rotation_quaternion.to_matrix()

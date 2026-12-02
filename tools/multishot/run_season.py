@@ -84,6 +84,7 @@ def process(g,p):
         if not (w/'body.json').exists():run(BODY,REPO/'tools/measure_actor_body.py','--input-dir',w,'--camera',p/'camera_track.json','--output',w/'body.json')
         run(BODY,CODE/'assemble.py',p,w)
         run(SAM,CODE/'cropped_actors.py',p,w,'--sam',SAM,'--extractor',REPO/'tools/extract_person_tracks_sam3.py')
+        run(BODY,CODE/'repair_proxy_tracks.py',p,w,'--sam',SAM,'--extractor',REPO/'tools/extract_person_tracks_sam3.py')
         if os.environ.get('MULTISHOT_EXPORT'):
             save(p/'timeline.json',dict(frames=n,fps=str(fps)))
             dest=D/'dispatch';dest.mkdir(exist_ok=True)
