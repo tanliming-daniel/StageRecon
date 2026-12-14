@@ -1,0 +1,7 @@
+{
+  "format": "eligible",
+  "manifest": "outputs/previs_EF_20261212_v4/EF_review_v11/Frasier_eligible.json",
+  "clips": "data/clips/Frasier_apartment_S11_OmniShotCut_v1_5",
+  "scene": "outputs/previs_EF_20261212_v4/Frasier/Frasier_aligned.blend",
+  "output": "outputs/previs_EF_20261212_v4/unified_v1/Frasier"
+}

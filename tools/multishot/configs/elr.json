@@ -1,0 +1,7 @@
+{
+  "format": "eligible",
+  "manifest": "outputs/previs_EF_20261212_v4/EF_review_v11/ELR_eligible.json",
+  "clips": "data/clips/ELR_apartment_S09_OmniShotCut_v1_5",
+  "scene": "outputs/previs_EF_20261212_v4/ELR/ELR_aligned.blend",
+  "output": "outputs/previs_EF_20261212_v4/unified_v1/ELR"
+}

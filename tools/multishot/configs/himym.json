@@ -1,0 +1,7 @@
+{
+  "format": "batch",
+  "manifest": "outputs/HIMYM-red_apartment/previs_s06_colmap/season/batch_manifest.json",
+  "clips": "data/clips/HIMYM_red_apartment_S06_OmniShotCut_v1_5",
+  "scene": "outputs/HIMYM-red_apartment/previs_s06_colmap/HIMYM_red_apartment_aligned.blend",
+  "output": "outputs/HIMYM-red_apartment/previs_s06_colmap/unified_v1"
+}

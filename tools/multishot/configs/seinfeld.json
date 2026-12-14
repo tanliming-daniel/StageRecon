@@ -1,0 +1,10 @@
+{
+  "format": "batch",
+  "manifest": "outputs/Seinfeld-jerry_living_room/previs_s09_colmap/bundles_frame_map_v1/batch_manifest.json",
+  "clips": "data/clips/Seinfeld_jerry_living_room_S09_OmniShotCut_v1_5",
+  "scene": "outputs/Seinfeld-jerry_living_room/previs_s09_colmap/room_shell_v2_lounge_clearance.blend",
+  "exclude_episodes": [
+    "S09E17"
+  ],
+  "output": "outputs/Seinfeld-jerry_living_room/previs_s09_colmap/unified_v1"
+}
