@@ -17,6 +17,21 @@ def data(n, box=BOX):
 
 
 class RecoveryTests(unittest.TestCase):
+    def test_edge_detection_requires_confirmed_component(self):
+        from shot_recovery import local_box
+        full = [0, 306, 758, 719]
+        component = [0, 306, 171, 719]
+        row = dict(frame_index=279, bbox_xyxy=full, mask_component_bbox_xyxy=component,
+                   touches_image_boundary=True, localization_bbox_xyxy=component)
+        local = [dict(track_id=1, frames=[row])]
+        result = match(local, {2: {279: dict(bbox_xyxy=component)}}, 0, 280)
+        self.assertEqual(result[1]["status"], "match")
+        self.assertEqual(local_box(dict(row, touches_image_boundary=False)), full)
+        self.assertEqual(local_box(dict(row, localization_bbox_xyxy=full)), full)
+        outside = [0, 300, 171, 719]
+        self.assertEqual(local_box(dict(row, mask_component_bbox_xyxy=outside,
+                                        localization_bbox_xyxy=outside)), full)
+
     def test_position_review_bound_to_actor_and_observed_frames(self):
         from relink import correct_positions
         from season_contract import digest

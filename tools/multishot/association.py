@@ -2,13 +2,13 @@
 
 import numpy as np
 from scipy.optimize import linear_sum_assignment
-from shot_recovery import iou
+from shot_recovery import iou, local_box
 
 
 def match(local, sam, offset, length):
     boxes = [
         {
-            offset + f["frame_index"]: f["bbox_xyxy"]
+            offset + f["frame_index"]: local_box(f)
             for f in t["frames"]
             if "bbox_xyxy" in f and not f.get("render_absent")
         }

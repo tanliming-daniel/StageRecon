@@ -19,6 +19,20 @@ def eligible_actor(actor):
     )
 
 
+def local_box(frame):
+    """A clipped observation can include disconnected pixels from another actor."""
+    box = frame["bbox_xyxy"]
+    component = frame.get("mask_component_bbox_xyxy")
+    anchor = frame.get("localization_bbox_xyxy")
+    if not frame.get("touches_image_boundary") or not component or not anchor:
+        return box
+    l, t, r, b = component
+    if (box[0] <= l < r <= box[2] and box[1] <= t < b <= box[3]
+            and iou(component, box) < 0.4 and iou(component, anchor) >= 0.95):
+        return component
+    return box
+
+
 def overlap(boxes, candidate):
     common = boxes.keys() & candidate.keys()
     if not common:
@@ -48,7 +62,7 @@ def supplement(sam, shots, w, extract):
             if not eligible_actor(actor):
                 continue
             boxes = {
-                f["frame_index"]: f["bbox_xyxy"]
+                f["frame_index"]: local_box(f)
                 for f in actor["frames"]
                 if "bbox_xyxy" in f and not f.get("render_absent")
             }
