@@ -290,6 +290,7 @@ def process(g, p, inputs):
                 REPO / "tools/extract_person_tracks_sam3.py",
             )
             sam_hash = digest(w / "fullsam/person_tracks.json")
+        reviewed_view = False
         if args.assignment:
             actors, audit = read(p / "actor_tracks.json"), read(p / "identity.json")
             decision = read(args.assignment)
@@ -303,9 +304,14 @@ def process(g, p, inputs):
             assign(actors, g, audit, decision, read(p / "association_input.json"))
             correct_facing(actors, g, decision, base)
             correct_positions(actors, g, audit, decision, base, p)
+            if decision.get("render_views"):
+                actors["render_views"] = decision["render_views"]
             save(p / "actor_tracks.json", actors)
             save(p / "identity.json", audit)
             save(p / "assignment.json", decision)
+            reviewed_view = bool(actors.get("render_views"))
+        elif args.reuse_tracking:
+            reviewed_view = bool(read(p / "actor_tracks.json").get("render_views"))
         run(BODY, CODE / "cut_identity.py", p, frames, HUB)
         check = read(p / "cut_identity.json")
         issues = check["issues"]
@@ -326,7 +332,7 @@ def process(g, p, inputs):
                 inputs=inputs,
                 gt_sha256=digest(gt),
                 sam_sha256=sam_hash,
-                disposition="visual_review" if issues or args.bindings or (
+                disposition="visual_review" if issues or args.bindings or reviewed_view or (
                     args.assignment and (decision.get("excluded") or decision.get("restore") or decision.get("positions"))
                 ) else "automatic",
                 bindings_sha256=digest(args.bindings) if args.bindings else None,

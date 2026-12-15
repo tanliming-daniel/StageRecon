@@ -19,16 +19,23 @@ if any(t.get('furniture_occlusion_samples') for t in a['tracks']):
     render_actor_file=w/'render_actor_tracks.json'
     decisions=fit_furniture_depth(p,actors=a,output=render_actor_file)
     if decisions:actor_file=render_actor_file
+camera_file=p/'camera_track.json'
+if a.get('render_views'):
+    from reviewed_view import apply_views
+    from season_contract import digest
+    apply_views(a,c,shots,digest(camera_file))
+    camera_file=w/'render_camera_track.json'
+    camera_file.write_text(json.dumps(c,allow_nan=False))
 from visibility import solve, cutaway_keys, stable_cutaways
 cutaways={}
 rosters,visibility_report=solve(bpy.context.scene,c,a,shots,read(p/'identity.json'),read(p/'association_input.json'),cutaways)
 (p/'visibility_report.json').write_text(json.dumps(visibility_report))
-if visibility_report:
+if visibility_report or a.get('render_views'):
     actor_file=w/'render_actor_tracks.json'
     actor_file.write_text(json.dumps(a,allow_nan=False))
 from fractions import Fraction
 fps=float(Fraction(read(p/'timeline.json')['fps'])) if (p/'timeline.json').exists() else read(Path(shots[0]['bundle'])/'render_job.json')['timeline']['fps']
-sys.argv=['blender','--','--camera-track',str(p/'camera_track.json'),'--actor-tracks',str(actor_file),'--output-blend',str(p/'sequence.blend'),'--metadata',str(p/'import.json'),'--no-save-blend','--fps',str(fps)]
+sys.argv=['blender','--','--camera-track',str(camera_file),'--actor-tracks',str(actor_file),'--output-blend',str(p/'sequence.blend'),'--metadata',str(p/'import.json'),'--no-save-blend','--fps',str(fps)]
 namespace['main']()
 s=bpy.context.scene;h=a['proxy_convention']['height_world'];count=len(c['frames'])
 cuts=set();offset=0
