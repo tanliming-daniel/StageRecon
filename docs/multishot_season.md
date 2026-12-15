@@ -54,3 +54,5 @@ cut_identity.json 中 links 依次记录从零起算的镜头编号、段内 ID 
 对已逐帧核实的道具误检，可以在 --assignment 中将对应 ids 项设为 null，另附 excluded 记录（index、frame、reason）及 visual_review。每个镜头必须仍有真实演员。原始分割、排除原因和映射保留在组目录中。
 
 对已分割且有独立人体测量支持的漏显角色，--resume-evidence 和 --assignment 可配合 restore 列表使用。每项给出镜头 cut、分割轨迹 raw 和修正前的段内 actor。新增关联按顺序追加到 links。裁边或背对镜头时可附 head_keys（段内帧号、像素中心 x 和 y、像素半径），头部旋转不可测时须提供 facing。校验保留原始图像证据摘要，拒绝覆盖同镜已有角色、缺少分割和人体支持的新增项。
+
+同镜头内出现身份跳动时，可在绑定原始关联文件和复核图的 --assignment 里增加 positions。每项包含 cut、actor 和 keys。cut 为从零起算的镜头序号，actor 使用修正后的段内 ID。每个关键点依次为段内帧序号、头部中心 x、中心 y、水平半径，位置与半径均以原片像素为单位。关键点须有该人物的 SAM3 观测，区间不能跨镜或重叠。仅在指定区间内插值，保留原有景深和朝向。

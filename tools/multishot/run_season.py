@@ -157,7 +157,7 @@ def process(g, p, inputs):
             {f.name for f in frames.glob("*.jpg")} == {f"{i:06d}.jpg" for i in range(n)},
             "Decoded frame sequence does not match camera timeline",
         )
-        from relink import assign, frozen_tracks, correct_facing
+        from relink import assign, frozen_tracks, correct_facing, correct_positions
 
         if args.reuse_tracking:
             sam_hash = frozen_tracks(args.reuse_tracking, p, g, inputs, scene_hash)
@@ -302,6 +302,7 @@ def process(g, p, inputs):
                         "Exclusion belongs to another tracking result")
             assign(actors, g, audit, decision, read(p / "association_input.json"))
             correct_facing(actors, g, decision, base)
+            correct_positions(actors, g, audit, decision, base, p)
             save(p / "actor_tracks.json", actors)
             save(p / "identity.json", audit)
             save(p / "assignment.json", decision)
@@ -326,7 +327,7 @@ def process(g, p, inputs):
                 gt_sha256=digest(gt),
                 sam_sha256=sam_hash,
                 disposition="visual_review" if issues or args.bindings or (
-                    args.assignment and (decision.get("excluded") or decision.get("restore"))
+                    args.assignment and (decision.get("excluded") or decision.get("restore") or decision.get("positions"))
                 ) else "automatic",
                 bindings_sha256=digest(args.bindings) if args.bindings else None,
                 assignment_sha256=digest(args.assignment) if args.assignment else None,

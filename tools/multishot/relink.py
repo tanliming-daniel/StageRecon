@@ -164,3 +164,49 @@ def correct_facing(actors, shots, decision, cameras):
                     animation_keyframe=True,
                     head_update="shot_facing_review",
                 )
+
+
+def correct_positions(actors, shots, audit, decision, cameras, package):
+    """Apply reviewed screen-space head keys only to the named actor and shot."""
+    if not decision.get("positions"):
+        return
+    import numpy as np
+    from crop_geometry import place_head
+
+    links = shot_links(shots, audit)
+    review = decision["visual_review"]
+    require(review["association_sha256"] == digest(package / "association_input.json")
+            and review["links"] == links
+            and review["shots"] == [s["key"] for s in shots]
+            and re.fullmatch("[0-9a-f]{64}", review["sheet_sha256"])
+            and review["reviewer"] and len(review["reason"].strip()) >= 12,
+            "Unbound position review")
+    tracks = {t["track_id"]: t["frames"] for t in actors["tracks"]}
+    source = {t["track_id"]: {f["frame_index"] for f in t["frames"]}
+              for t in read(package / "association_input.json")["tracks"]}
+    dims = cameras["resolution"]
+    touched = set()
+    for fix in decision["positions"]:
+        cut, tid = fix["cut"], fix["actor"]
+        raw = [r for c, t, r in links if c == cut and t == tid]
+        require(len(raw) == 1 and 0 <= cut < len(shots), "Unknown position target")
+        lo = shots[cut]["lo"] - shots[0]["lo"]
+        hi = shots[cut]["hi"] - shots[0]["lo"]
+        seen = sorted(i for i in source[raw[0]] if lo <= i <= hi)
+        keys = fix["keys"]
+        require(seen and len(keys) >= 2 and seen[0] <= keys[0][0] < keys[-1][0] <= seen[-1]
+                and all(a[0] < b[0] for a, b in zip(keys, keys[1:])),
+                "Position correction crosses an observation boundary")
+        for i, x, y, r in keys:
+            require(type(i) == int and i in seen and np.isfinite([x, y, r]).all()
+                    and 2 < r < dims["height"] and -2*r <= x <= dims["width"] + 2*r
+                    and -2*r <= y <= dims["height"] + 2*r, "Invalid image key")
+        for i in range(keys[0][0], keys[-1][0] + 1):
+            require((tid, i) not in touched, "Overlapping position corrections")
+            touched.add((tid, i))
+            target = [np.interp(i, [v[0] for v in keys], [v[j] for v in keys])
+                      for j in (1, 2, 3)]
+            frame = tracks[tid][i]
+            require(place_head(frame, cameras["frames"][i], target, None),
+                    "Invalid position projection")
+            frame["position_source"] = "reviewed_head_projection"

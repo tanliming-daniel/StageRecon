@@ -17,6 +17,40 @@ def data(n, box=BOX):
 
 
 class RecoveryTests(unittest.TestCase):
+    def test_position_review_bound_to_actor_and_observed_frames(self):
+        from relink import correct_positions
+        from season_contract import digest
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d)
+            f = p / "association_input.json"
+            f.write_text(json.dumps({"tracks": [{"track_id": 3, "frames": list(data(3).values())}]}))
+            shot = dict(lo=20, hi=22, key="shot")
+            audit = [dict(shot="shot", sam_id=3, sequence_id=2)]
+            review = dict(association_sha256=digest(f), links=[[0, 2, 3]], shots=["shot"],
+                          sheet_sha256="a"*64, reviewer="test", reason="Checked camera and positions")
+            fix = dict(cut=0, actor=2, keys=[[0, 30, 40, 6], [2, 70, 40, 6]])
+            decision = dict(visual_review=review, positions=[fix])
+            frame = dict(head_anchor_world=[0, 0, 3], render_radius=.2,
+                         render_head_radius=.1, proxy_up_world=[0, -1, 0])
+            actors = dict(tracks=[dict(track_id=2, frames=[frame.copy() for _ in range(3)])])
+            cam = dict(world_to_camera_rotation=[[1,0,0],[0,1,0],[0,0,1]],
+                       world_to_camera_translation=[0,0,0], intrinsics=[[120,0,50],[0,120,40],[0,0,1]])
+            cams = dict(resolution=dict(width=100, height=80), frames=[cam]*3)
+            args = (actors, [shot], audit, decision, cams, p)
+            correct_positions(*args)
+            from crop_geometry import projected_head
+            point = projected_head(actors["tracks"][0]["frames"][1], cam)
+            self.assertAlmostEqual(point[0], 50)
+            self.assertAlmostEqual(point[1], 40)
+            for field, val in [("actor", 1), ("cut", 1), ("keys", [[0, 1, 4, 6], [3, 4, 4, 6]])]:
+                decision["positions"] = [dict(fix, **{field: val})]
+                with self.assertRaises(ValueError):
+                    correct_positions(*args)
+            decision["positions"] = [fix]
+            review["association_sha256"] = "f"*64
+            with self.assertRaises(ValueError):
+                correct_positions(*args)
+
     def test_only_fully_hidden_proxies_are_ignored(self):
         from shot_recovery import eligible_actor
         hidden = dict(render_absent=True, bbox_xyxy=BOX)
