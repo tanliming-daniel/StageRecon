@@ -16,7 +16,96 @@ def data(n, box=BOX):
     return {i: dict(frame_index=i, bbox_xyxy=box) for i in range(n)}
 
 
+class CutawayTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        from importlib.util import module_from_spec, spec_from_file_location
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        path = Path(__file__).resolve().parents[1] / "tools/multishot/visibility.py"
+        spec = spec_from_file_location("test_visibility", path)
+        cls.visibility = module_from_spec(spec)
+        stub = SimpleNamespace(make_caster=None, apply_gain=None)
+        with patch.dict(sys.modules, {"fit_furniture_depth": stub}):
+            spec.loader.exec_module(cls.visibility)
+
+    def test_lower_edge_occlusion(self):
+        from types import SimpleNamespace
+        hit = SimpleNamespace(name="shelf"), 4
+        side = (9, 0)
+        chin = (0, 17)
+        def probe(hits):
+            return self.visibility.head_blockers(lambda x, y: hits.get((x, y)),
+                                                  (0, 0, 20, 20), 6, 0.1)
+        self.assertEqual(probe({side: hit, chin: hit}), [hit, hit])
+        self.assertFalse(probe({side: hit, chin: (SimpleNamespace(name="other"), 4)}))
+        self.assertFalse(probe({side: hit, chin: (hit[0], 7)}))
+        self.assertFalse(probe({chin: hit}))
+        self.assertEqual(len(probe({(0, 0): hit, side: hit, (-9, 0): hit})), 3)
+
+    def test_stable_cutaways_obey_shot_edges(self):
+        cuts = {0: [], 10: ["trim"], 16: [], 20: []}
+        imports = {"door": [10], "wall": [11, 15], "bookcase": [20]}
+        v = self.visibility
+        merged = v.stable_cutaways(cuts, imports, 25)
+        self.assertEqual(merged, {0: ["door"], 10: ["trim", "wall"], 16: ["bookcase"], 20: []})
+        for name, keys in v.cutaway_keys(merged, imports, 25).items():
+            state = None
+            for i in range(25):
+                state = dict(keys).get(i + 1, state)
+                self.assertEqual(state, name in merged[max(k for k in cuts if k <= i)])
+
+    def test_mask_transitions_do_not_reopen_wall_during_shot(self):
+        keys = self.visibility.cutaway_keys({0: ["wall"], 4: [], 7: ["wall"]},
+                                             {"wall": [1, 2, 6], "door": [3]}, 9)
+        self.assertEqual(keys, {"wall": [(1, True), (3, True), (5, False),
+                                         (6, True), (7, False), (8, True)]})
+        self.assertEqual(self.visibility.cutaway_keys({}, {"wall": [1]}, 3), {})
+
+    def test_pan_and_observed_head_depth(self):
+        from types import SimpleNamespace
+        import numpy as np
+
+        v = self.visibility
+        obj = SimpleNamespace(name="wall", animation_data=None)
+        cams = dict(resolution=dict(width=160, height=90), scene_frame=dict(units_per_meter=1),
+                    frames=[dict(i=i, world_to_camera_rotation=np.eye(3),
+                                 world_to_camera_translation=np.zeros(3)) for i in range(5)])
+        depths = [10, 10, .6, 10, 10]
+        v.make_caster = lambda scene, matrix, cam: lambda x, y: (obj, depths[cam["i"]])
+        v.projected_head = lambda f, cam: (70, 55, 10)
+        def blockers(targets):
+            return v.camera_blockers(cams, 0, 5, np.eye(4), None, targets)
+        self.assertEqual(blockers([]), {"wall"})
+        depths[:] = [2] * 5
+        self.assertFalse(blockers([]))
+        person = dict(head_anchor_world=[0, 0, 4])
+        self.assertEqual(blockers([[person] * 5]), {"wall"})
+        self.assertFalse(blockers([[dict(person, observation_status="hold")] * 5]))
+        obj.animation_data = True
+        self.assertFalse(blockers([[person] * 5]))
+
+
 class RecoveryTests(unittest.TestCase):
+    def test_reviewed_lower_crop_needs_two_consistent_tracks(self):
+        from presence import clipped_support
+        raw = {i: [460, 655, 640, 719] for i in range(50)}
+        heads = dict(tracks=[dict(track_id=2, frames=list(data(50, raw[0]).values()))])
+        fix = dict(clipped_head=2, head_keys=[[0, 550, 745, 90], [19, 560, 735, 90],
+                                              [49, 551, 745, 91]])
+        check = lambda f: clipped_support(f, sorted(raw), raw, heads, 720)
+        self.assertEqual(check(fix), 50)
+        for bad in [dict(fix, clipped_head=3), dict(fix, head_keys=[]),
+                    dict(fix, head_keys=[[0, 200, 745, 90]]),
+                    dict(fix, head_keys=[[0, 550, 686, 120]])]:
+            with self.assertRaises(ValueError):
+                check(bad)
+        for box in [[461, 655, 639, 710], [505, 640, 692, 719], [400, 430, 640, 719]]:
+            heads["tracks"][0]["frames"] = list(data(50, box).values())
+            with self.assertRaises(ValueError):
+                check(fix)
+
     def test_edge_detection_requires_confirmed_component(self):
         from shot_recovery import local_box
         full = [0, 306, 758, 719]

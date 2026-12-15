@@ -19,8 +19,9 @@ if any(t.get('furniture_occlusion_samples') for t in a['tracks']):
     render_actor_file=w/'render_actor_tracks.json'
     decisions=fit_furniture_depth(p,actors=a,output=render_actor_file)
     if decisions:actor_file=render_actor_file
-from visibility import solve
-rosters,visibility_report=solve(bpy.context.scene,c,a,shots,read(p/'identity.json'),read(p/'association_input.json'))
+from visibility import solve, cutaway_keys, stable_cutaways
+cutaways={}
+rosters,visibility_report=solve(bpy.context.scene,c,a,shots,read(p/'identity.json'),read(p/'association_input.json'),cutaways)
 (p/'visibility_report.json').write_text(json.dumps(visibility_report))
 if visibility_report:
     actor_file=w/'render_actor_tracks.json'
@@ -77,6 +78,17 @@ s.display.shading.show_shadows=False;s.display.shading.show_cavity=False;s.displ
 s.render.image_settings.file_format='JPEG';s.display.render_aa='OFF'
 band_shapes={t['track_id']:[tuple(v.co) for v in parts[t['track_id']][1].data.vertices]
              for t in a['tracks'] if any('eye_band_offset' in f for f in t['frames'])}
+# Bake the union. Changing a flag between frame_set calls is insufficient
+# because Blender evaluates visibility curves again during the render.
+original=read(p/'import.json')['near_camera_cutaways']
+cutaways=stable_cutaways(cutaways,original,count)
+(p/'camera_cutaways.json').write_text(json.dumps(cutaways))
+for name,keys in cutaway_keys(cutaways,original,count).items():
+    obj=s.objects[name]
+    for frame,hide in keys:
+        for prop in ('hide_render','hide_viewport'):
+            setattr(obj,prop,hide)
+            obj.keyframe_insert(data_path=prop,frame=frame)
 for i in range(count):
     s.frame_set(i+1)
     ratio=s.camera.data['measured_fx_fy']

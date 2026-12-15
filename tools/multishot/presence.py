@@ -6,6 +6,26 @@ import numpy as np
 from season_contract import digest, read, require
 
 
+def clipped_support(fix, seen, raw, heads, height):
+    """Corroborate a foreground head cropped by the lower edge in both SAM3 runs."""
+    from shot_recovery import iou
+
+    require(fix.get("head_keys") and type(fix.get("clipped_head")) is int,
+            "Missing reviewed crop")
+    tracks = [t for t in heads["tracks"] if t["track_id"] == fix["clipped_head"]]
+    require(len(tracks) == 1, "Unknown head track")
+    other = {f["frame_index"]: f["bbox_xyxy"] for f in tracks[0]["frames"]}
+    hits = [i for i in seen if i in other and min(raw[i][3], other[i][3]) >= height-2
+            and raw[i][1] >= height*0.68 and iou(raw[i], other[i]) >= 0.75]
+    require(len(hits) >= max(12, 0.85*len(seen)), "Insufficient edge agreement")
+    for i, x, y, r in fix["head_keys"]:
+        require(i in raw and raw[i][1] >= height*0.68 and raw[i][3] >= height-2
+                and raw[i][0] <= x <= raw[i][2] and height*0.68 <= y <= height+r
+                and 0 < r <= height*0.25 and abs((y-r)-raw[i][1]) <= r*0.55,
+                "Head key disagrees with crop")
+    return len(hits)
+
+
 def restore(actors, shots, audit, package, evidence, decision, cameras):
     if not decision.get("restore"):
         return
@@ -41,9 +61,19 @@ def restore(actors, shots, audit, package, evidence, decision, cameras):
                 and "uv" in r and len(r.get("support", [])) >= 7
                 and max(r["support"][5:7]) > 1 and np.isfinite(r["xyz"]).all()
                 and min(np.asarray(r["xyz"])[:7, 2]) > 0}
-        require(len(rows) >= 3 and max(rows)-min(rows) >= 9, "Insufficient body support")
         indices = range(seen[0], seen[-1]+1)
-        rotations = recovered_rotations(rows, cams, indices)
+        if "clipped_head" in fix:
+            # The shoulders are off screen. Require two consistent mask tracks,
+            # explicit image keys and reviewed facing, never an inferred body.
+            support = clipped_support(fix, seen, raw[src],
+                                      read(evidence / "heads/person_tracks.json"),
+                                      cameras["resolution"]["height"])
+            source, rotations = "reviewed_sam_head_crop", {}
+        else:
+            require(len(rows) >= 3 and max(rows)-min(rows) >= 9, "Insufficient body support")
+            support = len(rows)
+            source = "reviewed_sam_body"
+            rotations = recovered_rotations(rows, cams, indices)
         manual = fix.get("head_keys")
         if manual:
             # Reviewed head centre and radius, in source pixels on observed frames.
@@ -54,7 +84,7 @@ def restore(actors, shots, audit, package, evidence, decision, cameras):
                 require(i in seen and np.isfinite([x, y, radius]).all() and radius > 2,
                         "Unobserved head correction")
                 l, t, r, b = raw[src][i]
-                require(l-radius <= x <= r+radius and t-2*radius <= y <= b,
+                require(l-radius <= x <= r+radius and t-2*radius <= y <= (b+radius if "clipped_head" in fix else b),
                         "Head correction outside the observed mask")
                 keys[i] = [x, y, radius]
         else:
@@ -78,7 +108,7 @@ def restore(actors, shots, audit, package, evidence, decision, cameras):
             depth = size * cams[i]["intrinsics"][0][0] / target[2]
             item = make_frame(cams[i], i, target, depth, size, height, up, rotations.get(i, np.eye(3)))
             require(place_head(item, cams[i], target, size), "Invalid head projection")
-            item["position_source"] = "reviewed_sam_body"
+            item["position_source"] = source
             frames[i] = item
         if tid not in tracks:
             track = dict(track_id=tid, first_frame=0, last_frame=len(cams)-1,
@@ -95,4 +125,4 @@ def restore(actors, shots, audit, package, evidence, decision, cameras):
                 frame.update(observation_status="hold", position_source="cross_shot_world_hold")
             tracks[tid]["frames"][i] = frame
         audit.append(dict(shot=shot["key"], local=None, sam_id=src, sequence_id=tid,
-                          source="reviewed_sam_body", support=len(rows)))
+                          source=source, support=support))
