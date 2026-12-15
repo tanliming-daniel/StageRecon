@@ -17,6 +17,14 @@ def data(n, box=BOX):
 
 
 class RecoveryTests(unittest.TestCase):
+    def test_only_fully_hidden_proxies_are_ignored(self):
+        from shot_recovery import eligible_actor
+        hidden = dict(render_absent=True, bbox_xyxy=BOX)
+        self.assertFalse(eligible_actor(dict(frames=[hidden, hidden])))
+        self.assertTrue(eligible_actor(dict(frames=[hidden, {}])))
+        self.assertTrue(eligible_actor(dict(frames=[])))
+        self.assertFalse(eligible_actor(dict(frames=[{}], proxy_quality={"eligible": False})))
+
     def test_short_perfect_overlap_loses(self):
         locals_ = [dict(track_id=1, frames=list(data(100).values()))]
         choice = match(locals_, {2: data(1), 3: data(100, [1, 2, 98, 110])}, 0, 100)[1]

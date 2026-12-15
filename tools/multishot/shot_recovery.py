@@ -11,6 +11,14 @@ def iou(a, b):
     return x * y / max(1, (a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - x * y)
 
 
+def eligible_actor(actor):
+    """Do not assign an identity to a proxy explicitly hidden for the entire cut."""
+    frames = actor["frames"]
+    return actor.get("proxy_quality", {}).get("eligible", True) and (
+        not frames or any(f.get("render_absent") is not True for f in frames)
+    )
+
+
 def overlap(boxes, candidate):
     common = boxes.keys() & candidate.keys()
     if not common:
@@ -37,7 +45,7 @@ def supplement(sam, shots, w, extract):
         actors = json.loads((Path(shot["bundle"]) / "actor_tracks.json").read_bytes())
         missing = []
         for actor in actors["tracks"]:
-            if not actor.get("proxy_quality", {}).get("eligible", True):
+            if not eligible_actor(actor):
                 continue
             boxes = {
                 f["frame_index"]: f["bbox_xyxy"]

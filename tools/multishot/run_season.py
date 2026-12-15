@@ -139,6 +139,12 @@ def process(g, p, inputs):
             gt,
             "-map",
             "0:v:0",
+            # Image indices must follow decode order. Concatenated containers
+            # can repeat a timestamp even when all source frames are present.
+            "-vf",
+            f"settb={1 / fps},setpts=N",
+            "-enc_time_base",
+            str(1 / fps),
             "-vsync",
             "0",
             "-q:v",
@@ -147,7 +153,10 @@ def process(g, p, inputs):
             "0",
             frames / "%06d.jpg",
         )
-        assert len(list(frames.glob("*.jpg"))) == n
+        require(
+            {f.name for f in frames.glob("*.jpg")} == {f"{i:06d}.jpg" for i in range(n)},
+            "Decoded frame sequence does not match camera timeline",
+        )
         from relink import assign, frozen_tracks, correct_facing
 
         if args.reuse_tracking:

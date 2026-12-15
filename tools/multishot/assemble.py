@@ -3,6 +3,7 @@ from pathlib import Path
 from collections import defaultdict
 import cv2,numpy as np
 from association import match
+from shot_recovery import eligible_actor
 from queue_helpers import read,save
 p,w=map(Path,sys.argv[1:3])
 from season_contract import digest, require
@@ -29,7 +30,7 @@ for cut,shot in enumerate(shots):
     actors=read(bundle/'actor_tracks.json')
     if offset==0: merged=copy.deepcopy(actors);merged['tracks']=[]
     length=shot['hi']-shot['lo']+1
-    locals_=[t for t in actors['tracks'] if t.get('proxy_quality',{}).get('eligible',True)]
+    locals_=[t for t in actors['tracks'] if eligible_actor(t)]
     decisions = match(locals_, sam, offset, length)
     if bindings:
         reviewed_matches(decisions, bindings, cut, locals_, sam, offset, length)
