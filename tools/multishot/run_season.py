@@ -65,6 +65,11 @@ def fingerprint(g):
 
 @contextmanager
 def staging(p):
+    if args.prepare or args.resume_evidence:
+        path = p / "evidence"
+        path.mkdir(exist_ok=True)
+        yield path
+        return
     with tempfile.TemporaryDirectory(prefix="staging-", dir=p) as tmp:
         yield Path(tmp)
 
@@ -143,73 +148,156 @@ def process(g, p, inputs):
             frames / "%06d.jpg",
         )
         assert len(list(frames.glob("*.jpg"))) == n
-        run(
-            SAM,
-            REPO / "tools/extract_person_tracks_sam3.py",
-            "--frames-dir",
-            frames,
-            "--output-dir",
-            w / "fullsam",
-        )
-        sam = read(w / "fullsam/person_tracks.json")
-        check_sam(sam, g)
-        save(
-            p / "association_input.json",
-            dict(
-                emitted_frame_count=n,
-                tracks=[
-                    dict(
-                        track_id=t["track_id"],
-                        frames=[{k: v for k, v in f.items() if k != "mask"} for f in t["frames"]],
+        from relink import assign, frozen_tracks, correct_facing
+
+        if args.reuse_tracking:
+            sam_hash = frozen_tracks(args.reuse_tracking, p, g, inputs, scene_hash)
+        else:
+            receipt = w / "prepared.json"
+            if args.resume_evidence or (args.prepare and receipt.exists()):
+                meta = read(receipt)
+                require(
+                    meta["inputs"] == inputs and meta["shots"] == g and meta["scene"] == scene_hash,
+                    "Stale evidence inputs",
+                )
+                for name, sha in meta["files"].items():
+                    require(digest(w / name) == sha, f"Stale evidence {name}")
+                require(
+                    digest(p / "association_input.json") == meta["association"], "Stale association"
+                )
+                if args.prepare:
+                    return
+            else:
+                from shot_recovery import supplement
+
+                def extract(images, output):
+                    run(
+                        SAM,
+                        REPO / "tools/extract_person_tracks_sam3.py",
+                        "--frames-dir",
+                        images,
+                        "--output-dir",
+                        output,
                     )
-                    for t in sam["tracks"]
-                ],
-            ),
-        )
-        # Sample within each camera cut, including both ends and short-lived tracks.
-        keys = {k for a, b in zip(cuts, cuts[1:] + [n]) for k in [*range(a, b, 5), b - 1]}
-        for t in sam["tracks"]:
-            for a, b in zip(cuts, cuts[1:] + [n]):
-                rows = [f for f in t["frames"] if a <= f["frame_index"] < b]
-                if rows:
-                    keys.update([rows[0]["frame_index"], rows[-1]["frame_index"]])
-            t["frames"] = [f for f in t["frames"] if f["frame_index"] in keys]
-        (w / "masks").mkdir(exist_ok=True)
-        save(w / "masks/person_tracks.json", sam)
-        run(
-            BODY,
-            REPO / "tools/measure_actor_body.py",
-            "--input-dir",
-            w,
-            "--camera",
-            p / "camera_track.json",
-            "--output",
-            w / "body.json",
-        )
-        run(BODY, CODE / "assemble.py", p, w)
-        run(
-            SAM,
-            CODE / "cropped_actors.py",
-            p,
-            w,
-            "--sam",
-            SAM,
-            "--extractor",
-            REPO / "tools/extract_person_tracks_sam3.py",
-        )
-        run(
-            BODY,
-            CODE / "repair_proxy_tracks.py",
-            p,
-            w,
-            "--sam",
-            SAM,
-            "--extractor",
-            REPO / "tools/extract_person_tracks_sam3.py",
-        )
+                    return read(output / "person_tracks.json")
+
+                sam = extract(frames, w / "fullsam")
+                save(w / "whole.json", sam)
+                added = supplement(sam, g, w, extract)
+                save(p / "supplement.json", added)
+                save(w / "fullsam/person_tracks.json", sam)
+                check_sam(sam, g)
+                save(
+                    p / "association_input.json",
+                    dict(
+                        emitted_frame_count=n,
+                        tracks=[
+                            dict(
+                                track_id=t["track_id"],
+                                frames=[
+                                    {k: v for k, v in f.items() if k != "mask"} for f in t["frames"]
+                                ],
+                            )
+                            for t in sam["tracks"]
+                        ],
+                    ),
+                )
+                # Sample within each camera cut, including both ends and short-lived tracks.
+                keys = {k for a, b in zip(cuts, cuts[1:] + [n]) for k in [*range(a, b, 5), b - 1]}
+                for t in sam["tracks"]:
+                    for a, b in zip(cuts, cuts[1:] + [n]):
+                        rows = [f for f in t["frames"] if a <= f["frame_index"] < b]
+                        if rows:
+                            keys.update([rows[0]["frame_index"], rows[-1]["frame_index"]])
+                    t["frames"] = [f for f in t["frames"] if f["frame_index"] in keys]
+                (w / "masks").mkdir(exist_ok=True)
+                save(w / "masks/person_tracks.json", sam)
+                run(
+                    BODY,
+                    REPO / "tools/measure_actor_body.py",
+                    "--input-dir",
+                    w,
+                    "--camera",
+                    p / "camera_track.json",
+                    "--output",
+                    w / "body.json",
+                )
+                if args.prepare:
+                    run(
+                        SAM,
+                        REPO / "tools/extract_person_tracks_sam3.py",
+                        "--frames-dir",
+                        frames,
+                        "--output-dir",
+                        w / "heads",
+                        "--prompt",
+                        "human head",
+                        "--prob-threshold",
+                        "0.5",
+                    )
+                    require(
+                        read(w / "heads/person_tracks.json")["emitted_frame_count"] == n,
+                        "Missing head frames",
+                    )
+                    save(
+                        receipt,
+                        dict(
+                            inputs=inputs,
+                            shots=g,
+                            scene=scene_hash,
+                            association=digest(p / "association_input.json"),
+                            files={
+                                name: digest(w / name)
+                                for name in (
+                                    "whole.json",
+                                    "fullsam/person_tracks.json",
+                                    "body.json",
+                                    "heads/person_tracks.json",
+                                )
+                            },
+                        ),
+                    )
+                    return
+            run(BODY, CODE / "assemble.py", p, w)
+            run(
+                SAM,
+                CODE / "cropped_actors.py",
+                p,
+                w,
+                "--sam",
+                SAM,
+                "--extractor",
+                REPO / "tools/extract_person_tracks_sam3.py",
+            )
+            run(
+                BODY,
+                CODE / "repair_proxy_tracks.py",
+                p,
+                w,
+                "--sam",
+                SAM,
+                "--extractor",
+                REPO / "tools/extract_person_tracks_sam3.py",
+            )
+            sam_hash = digest(w / "fullsam/person_tracks.json")
+        if args.assignment:
+            actors, audit = read(p / "actor_tracks.json"), read(p / "identity.json")
+            decision = read(args.assignment)
+            assign(actors, g, audit, decision)
+            correct_facing(actors, g, decision, base)
+            save(p / "actor_tracks.json", actors)
+            save(p / "identity.json", audit)
+            save(p / "assignment.json", decision)
         run(BODY, CODE / "cut_identity.py", p, frames, HUB)
-        issues = read(p / "cut_identity.json")["issues"]
-        require(not issues, f"Cross-shot identity review: {issues}")
+        check = read(p / "cut_identity.json")
+        issues = check["issues"]
+        if issues:
+            require(
+                args.assignment and "visual_review" in decision,
+                f"Cross-shot identity review: {issues}",
+            )
+            check["visual_review"] = decision["visual_review"]
+            save(p / "cut_identity.json", check)
         save(p / "timeline.json", dict(frames=n, fps=str(fps)))
         require(inputs == fingerprint(g), "Inputs changed during processing")
         save(
@@ -219,7 +307,9 @@ def process(g, p, inputs):
                 scene=scene_hash,
                 inputs=inputs,
                 gt_sha256=digest(gt),
-                sam_sha256=digest(w / "fullsam/person_tracks.json"),
+                sam_sha256=sam_hash,
+                disposition="visual_review" if issues else "automatic",
+                assignment_sha256=digest(args.assignment) if args.assignment else None,
                 files={f: digest(p / f) for f in FILES},
             ),
         )
@@ -344,7 +434,16 @@ if __name__ == "__main__":
     parser.add_argument("--plan", action="store_true")
     parser.add_argument("--export", action="store_true")
     parser.add_argument("--group-index", type=int)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--prepare", action="store_true")
+    mode.add_argument("--resume-evidence", action="store_true")
+    mode.add_argument("--reuse-tracking", type=Path)
+    parser.add_argument("--assignment", type=Path)
     args = parser.parse_args()
+    if args.reuse_tracking or args.assignment:
+        require(
+            args.group_index is not None, "Choose a single group for shot assignments or replay"
+        )
     require(
         "MULTISHOT_OUTPUT" not in os.environ, "Remove MULTISHOT_OUTPUT and set output in the config"
     )
@@ -412,6 +511,11 @@ if __name__ == "__main__":
                         verify(p, scene)["inputs"] == inputs and read(p / "shots.json") == g,
                         "Stale inputs",
                     )
+                    require(
+                        read(p / "tracking.json").get("assignment_sha256")
+                        == (digest(args.assignment) if args.assignment else None),
+                        "Assignment changed. Use a fresh output.",
+                    )
                     done = read(marker)
                     require(done.get("outputs"), "Missing output checksums")
                     for name, sha in done["outputs"].items():
@@ -420,7 +524,7 @@ if __name__ == "__main__":
                 print("START", index, p, flush=True)
                 process(g, p, inputs)
                 (p / "last_error.json").unlink(missing_ok=True)
-                print("OK", index, flush=True)
+                print("PREPARED" if args.prepare else "OK", index, flush=True)
             except Exception as e:
                 save(p / "last_error.json", dict(error=str(e), trace=traceback.format_exc()))
                 failures += 1

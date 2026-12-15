@@ -241,7 +241,9 @@ def repair_visible(p,w):
     cameras=read(p/'camera_track.json')
     cams=cameras['frames']
     shots=read(p/'shots.json'); audit=read(p/'identity.json')
-    people=by_frame(read(w/'fullsam/person_tracks.json'))
+    person_data=read(w/'fullsam/person_tracks.json')
+    people=by_frame(person_data)
+    targeted={t['track_id'] for t in person_data['tracks'] if t.get('source')=='targeted_sam3'}
     rows={(r['track'],r['frame']):r for r in read(w/'body.json')['rows'] if 'uv' in r}
     heads_path=w/'heads/person_tracks.json'
     if not heads_path.exists():
@@ -260,15 +262,26 @@ def repair_visible(p,w):
         start,end=offset,offset+shot['hi']-shot['lo']+1
         offset=end
         mapping={r.get('sam_id',r['sequence_id']):r['sequence_id'] for r in audit if r['shot']==shot['key']}
+        aliases={raw for a in audit if a["shot"]==shot["key"]
+                 for raw in a.get("association",{}).get("aliases",[])}
         measured=observations(people,heads,rows,start,end)
         present=defaultdict(dict)
         for i in range(start,end):
             for src,r in people[i].items():
                 if r.get('score',0)>=.75:present[src][i]=r
         for src,pframes in sorted(present.items()):
+            if src in aliases and src not in mapping:continue
             points=measured.get(src,{})
             poses={i:rows[src,i] for i in pframes if (src,i) in rows}
             supported={i for i,r in poses.items() if has_face(r) and has_body(r)}
+            if src in targeted:
+                # Directed re-segmentation in profile can lose one shoulder.
+                # Require independent head masks and facial support at the same times.
+                for i,r in poses.items():
+                    if i not in points or not has_face(r) or max(r['support'][5:7])<3:continue
+                    if not np.isfinite(r['xyz']).all() or min(np.asarray(r['xyz'])[:7,2])<=0:continue
+                    if np.linalg.norm(np.median(np.asarray(r['uv'])[:5],axis=0)-points[i][:2])<1.35*points[i][2]:
+                        supported.add(i)
             added=src not in mapping
             if added:
                 existing=raw_map.get(src,set())

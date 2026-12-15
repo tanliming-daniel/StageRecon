@@ -1,0 +1,104 @@
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools/multishot"))
+from association import match
+from relink import assign
+from shot_recovery import supplement
+
+BOX = [1, 2, 99, 110]
+
+
+def data(n, box=BOX):
+    return {i: dict(frame_index=i, bbox_xyxy=box) for i in range(n)}
+
+
+class RecoveryTests(unittest.TestCase):
+    def test_short_perfect_overlap_loses(self):
+        locals_ = [dict(track_id=1, frames=list(data(100).values()))]
+        choice = match(locals_, {2: data(1), 3: data(100, [1, 2, 98, 110])}, 0, 100)[1]
+        self.assertEqual(choice["raw"], 3)
+        self.assertEqual(choice["status"], "match")
+
+    def test_true_tie_requires_review(self):
+        local = [dict(track_id=1, frames=list(data(10).values()))]
+        sam = {2: data(10, [1, 2, 90, 110]), 3: data(10, [10, 2, 99, 110])}
+        self.assertEqual(match(local, sam, 0, 10)[1]["status"], "ambiguous")
+        self.assertEqual(match(local, {2: data(10), 3: data(10)}, 0, 10)[1]["status"], "duplicate")
+        self.assertEqual(match(local, {}, 0, 10)[1]["status"], "unmatched")
+
+    def test_return_actor_keeps_pose_and_no_overlap(self):
+        shots = [dict(key=str(i), lo=10 + i, hi=10 + i) for i in range(3)]
+        audit = [dict(shot=str(i), sequence_id=0, sam_id=0) for i in range(3)]
+        actors = dict(tracks=[dict(track_id=0, frames=list(data(3).values()))])
+        decision = dict(ids=[0, 1, 0], shots=["0", "1", "2"], links=[[i, 0, 0] for i in range(3)])
+        assign(actors, shots, audit, decision)
+        self.assertEqual([x["sequence_id"] for x in audit], [0, 1, 0])
+        self.assertEqual(actors["tracks"][0]["frames"][1]["observation_status"], "hold")
+        self.assertEqual(actors["tracks"][1]["frames"][1]["frame_index"], 1)
+        with self.assertRaises(ValueError):
+            assign(actors, shots, audit, decision)
+
+    def test_reprompt_keeps_original_indices(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp)
+            (p / "frames").mkdir()
+            for i in range(6):
+                (p / "frames" / f"{i:06d}.jpg").touch()
+            (p / "actor_tracks.json").write_text(
+                json.dumps(dict(tracks=[dict(frames=list(data(3).values()))]))
+            )
+            shots = [dict(bundle=tmp, lo=0, hi=2), dict(bundle=tmp, lo=3, hi=5)]
+            sam = dict(
+                emitted_frame_count=6, tracks=[dict(track_id=2, frames=list(data(3).values()))]
+            )
+
+            def extract(frames, out):
+                self.assertEqual(len(list(frames.glob("*.jpg"))), 3)
+                return dict(
+                    emitted_frame_count=3, tracks=[dict(track_id=2, frames=list(data(3).values()))]
+                )
+
+            supp = supplement(sam, shots, p, extract)
+            self.assertEqual([d["assigned"] for d in supp], [3])
+            self.assertEqual([r["frame_index"] for r in sam["tracks"][1]["frames"]], [3, 4, 5])
+            sam["emitted_frame_count"] = 5
+            with self.assertRaises(ValueError):
+                supplement(sam, shots, p, extract)
+
+    def test_explicit_review_cannot_reuse_a_different_cut(self):
+        import season_contract as sc
+
+        shots = [dict(key="a", lo=0, hi=2), dict(key="b", lo=3, hi=5)]
+        audit = [dict(shot=s["key"], sequence_id=0, sam_id=2) for s in shots]
+        links = sc.shot_links(shots, audit)
+        report = dict(
+            method=sc.CUT_VERSION,
+            weights=sc.WEIGHTS_SHA,
+            links=links,
+            samples=[[0, 1, 2], [3, 4, 5]],
+            scores=[[0, 1, 0.39]],
+            issues=[["weak_continuity", 0, 1]],
+        )
+        evidence = {2: set(range(6))}
+        with self.assertRaises(ValueError):
+            sc.verify_cuts(report, shots, audit, evidence)
+        report["visual_review"] = dict(
+            links=links,
+            shots=["a", "b"],
+            observations=[1, 4],
+            reviewer="test",
+            reason="same person turning in a green jacket",
+            sheet_sha256="b" * 64,
+        )
+        sc.verify_cuts(report, shots, audit, evidence)
+        report["visual_review"]["observations"] = [1, 1]
+        with self.assertRaises(ValueError):
+            sc.verify_cuts(report, shots, audit, evidence)
+        report["visual_review"]["observations"] = [1, 4]
+        report.update(samples=[[], [3, 4, 5]], scores=[], issues=[["insufficient_evidence", 0]])
+        with self.assertRaises(ValueError):
+            sc.verify_cuts(report, shots, audit, evidence)

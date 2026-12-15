@@ -2,7 +2,7 @@ import sys,json,copy
 from pathlib import Path
 from collections import defaultdict
 import cv2,numpy as np
-from scipy.optimize import linear_sum_assignment
+from association import match
 from queue_helpers import read,save
 p,w=map(Path,sys.argv[1:])
 shots=read(p/'shots.json')
@@ -10,10 +10,6 @@ cams=read(p/'camera_track.json')
 n=len(cams['frames'])
 sam={t['track_id']:{f['frame_index']:f for f in t['frames']} for t in read(w/'fullsam/person_tracks.json')['tracks']}
 obs={(r['track'],r['frame']):r for r in read(w/'body.json')['rows'] if 'uv' in r}
-def iou(a,b):
-    a,b=np.array(a),np.array(b)
-    overlap=np.maximum(0,np.minimum(a[2:],b[2:])-np.maximum(a[:2],b[:2])).prod()
-    return overlap/max(1,np.prod(a[2:]-a[:2])+np.prod(b[2:]-b[:2])-overlap)
 def smooth(keys,values,ids):
     values=np.asarray(values)
     median=[np.median(values[max(0,i-1):i+2],axis=0) for i in range(len(keys))]
@@ -25,19 +21,14 @@ for shot in shots:
     if offset==0: merged=copy.deepcopy(actors);merged['tracks']=[]
     length=shot['hi']-shot['lo']+1
     locals_=[t for t in actors['tracks'] if t.get('proxy_quality',{}).get('eligible',True)]
-    ids=[tid for tid,rows in sam.items() if any(offset<=i<offset+length for i in rows)]
-    scores=np.zeros((len(locals_),len(ids)))
-    for j,t in enumerate(locals_):
-        for k,tid in enumerate(ids):
-            observations=[(f,sam[tid][offset+f['frame_index']]) for f in t['frames'] if 'bbox_xyxy' in f and offset+f['frame_index'] in sam[tid]]
-            if observations:scores[j,k]=np.median([iou(f['bbox_xyxy'],g['bbox_xyxy']) for f,g in observations])
-    matches=dict(zip(*linear_sum_assignment(-scores))) if scores.size else {}
-    for j,t in enumerate(locals_):
-        k=matches.get(j)
-        if k is None or scores[j,k]<.3 or any(scores[j,other]>scores[j,k]-.08 for other in range(len(ids)) if other!=k):
-            raise ValueError(f"Ambiguous identity in {shot['key']}, actor {t['track_id']}, IoU {scores[j].tolist()}")
-        tid=ids[k]
-        audit.append(dict(shot=shot['key'],local=t['track_id'],sequence_id=tid,iou=round(scores[j,k],3)))
+    decisions = match(locals_, sam, offset, length)
+    for t in locals_:
+        choice = decisions[t['track_id']]
+        if choice['status'] not in ('match','duplicate'):
+            raise ValueError(f"Unresolved identity in {shot['key']}, actor {t['track_id']}: {choice}")
+        tid = choice['raw']
+        audit.append(dict(shot=shot['key'],local=t['track_id'],sequence_id=tid,
+                          iou=round(choice['iou'],3),association=choice))
         radius=t.get('proxy_radius_world',actors['proxy_convention']['radius_world'])
         hr=t.get('proxy_head_radius_world',min(.07*actors['proxy_convention']['height_world'],.8*radius))
         up=np.asarray(actors['proxy_convention']['up_world'])

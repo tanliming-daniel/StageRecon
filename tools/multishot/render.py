@@ -19,6 +19,12 @@ if any(t.get('furniture_occlusion_samples') for t in a['tracks']):
     render_actor_file=w/'render_actor_tracks.json'
     decisions=fit_furniture_depth(p,actors=a,output=render_actor_file)
     if decisions:actor_file=render_actor_file
+from visibility import solve
+rosters,visibility_report=solve(bpy.context.scene,c,a,shots,read(p/'identity.json'),read(p/'association_input.json'))
+(p/'visibility_report.json').write_text(json.dumps(visibility_report))
+if visibility_report:
+    actor_file=w/'render_actor_tracks.json'
+    actor_file.write_text(json.dumps(a,allow_nan=False))
 from fractions import Fraction
 fps=float(Fraction(read(p/'timeline.json')['fps'])) if (p/'timeline.json').exists() else read(Path(shots[0]['bundle'])/'render_job.json')['timeline']['fps']
 sys.argv=['blender','--','--camera-track',str(p/'camera_track.json'),'--actor-tracks',str(actor_file),'--output-blend',str(p/'sequence.blend'),'--metadata',str(p/'import.json'),'--no-save-blend','--fps',str(fps)]
@@ -79,6 +85,10 @@ for i in range(count):
     for track in a['tracks']:
         item=track['frames'][i]
         tid=track['track_id']
+        absent=tid not in rosters[i]
+        for part in parts[tid]:
+            part.hide_render=absent
+        if absent:continue
         if tid in band_shapes:
             band=parts[tid][1]
             shift=item.get('eye_band_offset',0.)

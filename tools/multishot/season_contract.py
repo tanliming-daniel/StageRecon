@@ -184,7 +184,33 @@ def verify_cuts(report, shots, audit, evidence):
             "Invalid shot sample",
         )
     issues = cut_issues(links, report["samples"], report["scores"])
-    require(not issues and report["issues"] == issues, f"Cross-shot identity review: {issues}")
+    require(report["issues"] == issues, f"Cross-shot identity review: {issues}")
+    if issues:
+        # A visual decision is an explicit, separately reported disposition.
+        # Match the exact reviewed links, shot keys and source frames. Preserve
+        # the original machine alerts even on the visually resolved package.
+        review = report.get("visual_review")
+        require(
+            review and review["links"] == links and review["shots"] == [s["key"] for s in shots],
+            f"Cross-shot identity review: {issues}",
+        )
+        require(
+            len(review["observations"]) == len(links)
+            and review["reviewer"]
+            and len(review["reason"].strip()) >= 12
+            and re.fullmatch("[0-9a-f]{64}", review["sheet_sha256"]),
+            "Incomplete review record",
+        )
+        for (shot, _, raw), frame in zip(links, review["observations"], strict=True):
+            require(
+                frame in evidence[raw]
+                and shots[shot]["lo"] <= frame + shots[0]["lo"] <= shots[shot]["hi"],
+                "Review frame is not an observation",
+            )
+        require(
+            not any(issue[0] == "insufficient_evidence" for issue in issues),
+            "Insufficient evidence cannot be resolved by a label",
+        )
 
 
 FILES = (
@@ -238,5 +264,14 @@ def verify(folder, scene):
             require(any(start <= i < end for i in seen), "ID has no SAM3 evidence in this shot")
         start = end
     require({r["sequence_id"] for r in audit} == actor_ids, "Unlinked actor")
-    verify_cuts(read(folder / "cut_identity.json"), shots, audit, evidence)
+    report = read(folder / "cut_identity.json")
+    verify_cuts(report, shots, audit, evidence)
+    if report["issues"]:
+        require(
+            info.get("assignment_sha256")
+            and info.get("disposition") == "visual_review"
+            and report["visual_review"]["association_sha256"]
+            == info["files"]["association_input.json"],
+            "Unbound visual review",
+        )
     return info
