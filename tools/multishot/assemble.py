@@ -4,8 +4,17 @@ from collections import defaultdict
 import cv2,numpy as np
 from association import match
 from queue_helpers import read,save
-p,w=map(Path,sys.argv[1:])
+p,w=map(Path,sys.argv[1:3])
+from season_contract import digest, require
+from association import reviewed_matches
+bindings=read(Path(sys.argv[3])) if len(sys.argv)>3 else None
 shots=read(p/'shots.json')
+if bindings:
+    require(bindings["shots"] == [s["key"] for s in shots] and
+            bindings["association_sha256"] == digest(p/'association_input.json'),
+            "Stale SAM3 bindings")
+    require(bindings["choices"] and all(0<=r["cut"]<len(shots) for r in bindings["choices"]),
+            "Invalid cut in bindings")
 cams=read(p/'camera_track.json')
 n=len(cams['frames'])
 sam={t['track_id']:{f['frame_index']:f for f in t['frames']} for t in read(w/'fullsam/person_tracks.json')['tracks']}
@@ -15,16 +24,18 @@ def smooth(keys,values,ids):
     median=[np.median(values[max(0,i-1):i+2],axis=0) for i in range(len(keys))]
     return np.array([np.interp(ids,keys,np.array(median)[:,j]) for j in range(values.shape[1])]).T
 tracks=defaultdict(dict); audit=[]; offset=0
-for shot in shots:
+for cut,shot in enumerate(shots):
     bundle=Path(shot['bundle'])
     actors=read(bundle/'actor_tracks.json')
     if offset==0: merged=copy.deepcopy(actors);merged['tracks']=[]
     length=shot['hi']-shot['lo']+1
     locals_=[t for t in actors['tracks'] if t.get('proxy_quality',{}).get('eligible',True)]
     decisions = match(locals_, sam, offset, length)
+    if bindings:
+        reviewed_matches(decisions, bindings, cut, locals_, sam, offset, length)
     for t in locals_:
         choice = decisions[t['track_id']]
-        if choice['status'] not in ('match','duplicate'):
+        if choice['status'] not in ('match','duplicate','reviewed'):
             raise ValueError(f"Unresolved identity in {shot['key']}, actor {t['track_id']}: {choice}")
         tid = choice['raw']
         audit.append(dict(shot=shot['key'],local=t['track_id'],sequence_id=tid,

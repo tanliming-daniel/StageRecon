@@ -102,3 +102,46 @@ class RecoveryTests(unittest.TestCase):
         report.update(samples=[[], [3, 4, 5]], scores=[], issues=[["insufficient_evidence", 0]])
         with self.assertRaises(ValueError):
             sc.verify_cuts(report, shots, audit, evidence)
+
+    def test_explicit_binding_requires_duplicate_evidence(self):
+        from association import reviewed_matches
+
+        local = [dict(track_id=1, frames=list(data(10).values()))]
+        sam = {2: data(10, [1, 2, 90, 110]), 3: data(10, [10, 2, 99, 110])}
+        review = dict(choices=[dict(cut=0, local=1, raw=3, frame=5, reason="plaid shirt at right edge")],
+                      sheet_sha256="a"*64, reviewer="test")
+        d = match(local, sam, 0, 10)
+        reviewed_matches(d, review, 0, local, sam, 0, 10)
+        self.assertEqual(d[1]["raw"], 3)
+        self.assertEqual(d[1]["prior"]["status"], "ambiguous")
+        for frame in [10, -1]:
+            review["choices"][0]["frame"] = frame
+            with self.assertRaises(ValueError):
+                reviewed_matches(match(local, sam, 0, 10), review, 0, local, sam, 0, 10)
+
+    def test_excluding_a_prop_requires_an_observation_and_a_surviving_actor(self):
+        shots = [dict(key="a",lo=0,hi=0),dict(key="b",lo=1,hi=1)]
+        audit = [dict(shot=s,sequence_id=i,sam_id=i) for s,i in [("a",0),("a",1),("b",1)]]
+        tracks = dict(tracks=[dict(track_id=1,frames=[{},{}])])
+        decision = dict(shots=["a","b"],links=[[0,0,0],[0,1,1],[1,1,1]],ids=[None,1,1],
+                        visual_review=dict(reviewer="test",sheet_sha256="a"*64))
+        association = dict(tracks=[dict(track_id=0,frames=[dict(frame_index=0)])])
+        with self.assertRaises(ValueError):
+            assign(tracks, shots, audit, decision, association)
+        decision["excluded"] = [dict(index=0,frame=1,reason="Santa ornament on table")]
+        with self.assertRaises(ValueError):
+            assign(tracks, shots, audit, decision, association)
+        decision["excluded"][0]["frame"] = 0
+        assign(tracks, shots, audit, decision, association)
+        self.assertEqual(len(audit),2)
+        self.assertEqual(len(tracks["tracks"]),1)
+
+    def test_late_sam_entry_needs_explicit_review(self):
+        local = [dict(track_id=1, frames=list(data(1).values()))]
+        sam = {9: {i: r for i, r in data(20).items() if i > 0}}
+        choice = match(local, sam, 0, 10)[1]
+        self.assertEqual(choice["status"], "adjacent")
+        self.assertEqual(choice["support"], 0)
+        self.assertEqual(match(local, sam, 0, 1)[1]["status"], "unmatched")
+        sam[9][3]["bbox_xyxy"] = [300, 200, 430, 600]
+        self.assertEqual(match(local, sam, 0, 10)[1]["status"], "unmatched")

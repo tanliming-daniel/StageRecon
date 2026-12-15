@@ -22,6 +22,20 @@ def match(local, sam, offset, length):
             observations = sam[tid]
             common = sorted(observations.keys() & by_frame.keys())
             if not common:
+                # A cut may leave a single local observation on frame zero
+                # while SAM starts on frame one. Only consider a stable,
+                # long-lived continuation in the same shot, never across cuts.
+                if len(by_frame) != 1 or offset not in by_frame or length < 5:
+                    continue
+                span = [i for i in observations if offset < i < offset + length]
+                if len(span) < 0.8 * length or not all(offset + i in observations for i in (1, 2, 3)):
+                    continue
+                continuity = min(iou(by_frame[offset], observations[offset+i]["bbox_xyxy"])
+                                 for i in (1, 2, 3))
+                if continuity < 0.80:
+                    continue
+                costs[j, k] = continuity
+                pairs[j, k] = (continuity, 0.0, 0)
                 continue
             v = np.array([iou(by_frame[i], observations[i]["bbox_xyxy"]) for i in common])
             # A track seen on 1/100 frames cannot win over one present for the entire shot.
@@ -63,7 +77,10 @@ def match(local, sam, offset, length):
             ):
                 aliases.append(raw)
         status = "match"
-        if med < 0.30 or recall < 0.35:
+        if not n:
+            # No same-frame hit. Require explicit review even on a perfect fit.
+            status = "adjacent"
+        elif med < 0.30 or recall < 0.35:
             status = "weak"
         elif margin < 0.08:
             status = "ambiguous"
@@ -82,3 +99,28 @@ def match(local, sam, offset, length):
             aliases=aliases,
         )
     return result
+
+def reviewed_matches(decisions, bindings, cut, local, sam, offset, length):
+    """Resolve a genuine near tie only, retaining both the score and visual evidence."""
+    import re
+    from season_contract import require
+
+    by_id = {t["track_id"]: t for t in local}
+    choices = [r for r in bindings["choices"] if r["cut"] == cut]
+    require(len(choices) == len({r["local"] for r in choices}), "Repeated binding")
+    for row in choices:
+        tid, raw, frame = row["local"], row["raw"], row["frame"]
+        prior = decisions[tid]
+        require(prior["status"] in {"ambiguous", "adjacent"} and raw in sam
+                and offset <= frame < offset + length and frame in sam[raw]
+                and re.fullmatch("[0-9a-f]{64}", bindings["sheet_sha256"])
+                and bindings["reviewer"] and len(row["reason"].strip()) >= 12,
+                "Invalid visual binding")
+        single = match([by_id[tid]], {raw: sam[raw]}, offset, length)[tid]
+        require((single["status"] == "match" and single["iou"] >= 0.6 and single["recall"] >= 0.6)
+                or (single["status"] == prior["status"] == "adjacent" and prior["raw"] == raw),
+                "Weak binding")
+        decisions[tid] = dict(single, status="reviewed", prior=prior, review=row,
+                              reviewer=bindings["reviewer"], sheet_sha256=bindings["sheet_sha256"])
+    selected = [v["raw"] for v in decisions.values() if "raw" in v]
+    require(len(set(selected)) == len(selected), "Raw identity reused in shot")

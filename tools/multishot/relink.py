@@ -2,6 +2,7 @@
 
 from collections import defaultdict
 import math
+import re
 from season_contract import read, require, shot_links, digest
 
 
@@ -36,14 +37,39 @@ def frozen_tracks(src, package, group, inputs, scene):
     return meta["sam_sha256"]
 
 
-def assign(actors, shots, audit, decision):
+def assign(actors, shots, audit, decision, association=None):
     original = shot_links(shots, audit)
     require(
         decision["links"] == original and decision["shots"] == [s["key"] for s in shots],
         "Review belongs to a different tracking result",
     )
     ids = decision["ids"]
-    require(len(ids) == len(audit) and all(type(x) == int and x >= 0 for x in ids), "Bad mapping")
+    require(len(ids) == len(audit), "Bad mapping")
+    removed = {i for i, value in enumerate(ids) if value is None}
+    exclusions = decision.get("excluded", [])
+    require(len(removed) == len(exclusions) and {x["index"] for x in exclusions} == removed,
+            "Missing or duplicate exclusions")
+    if removed:
+        # Only remove a visually confirmed false detection. Preserve its raw
+        # evidence in association_input, and its decision in assignment.json.
+        review = decision.get("visual_review", {})
+        require(association and review.get("reviewer")
+                and re.fullmatch("[0-9a-f]{64}", review.get("sheet_sha256", "")),
+                "Missing exclusion evidence")
+        observations = {t["track_id"]: {f["frame_index"] for f in t["frames"]}
+                        for t in association["tracks"]}
+        for x in exclusions:
+            cut, _, raw = original[x["index"]]
+            frame = x["frame"]
+            require(type(frame) == int and frame in observations[raw]
+                    and shots[cut]["lo"] <= frame + shots[0]["lo"] <= shots[cut]["hi"]
+                    and len(x["reason"].strip()) >= 12, "Invalid exclusion")
+        kept = [i for i in range(len(ids)) if i not in removed]
+        original = [original[i] for i in kept]
+        require({r[0] for r in original} == set(range(len(shots))), "Cannot exclude a whole shot")
+        ids = [ids[i] for i in kept]
+        audit[:] = [audit[i] for i in kept]
+    require(all(type(x) == int and x >= 0 for x in ids), "Bad mapping")
     tracks = {t["track_id"]: t for t in actors["tracks"]}
     spans = defaultdict(dict)
     for link, tid, row in zip(original, ids, audit):

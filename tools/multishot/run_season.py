@@ -258,7 +258,8 @@ def process(g, p, inputs):
                         ),
                     )
                     return
-            run(BODY, CODE / "assemble.py", p, w)
+            extra = [args.bindings.resolve()] if args.bindings else []
+            run(BODY, CODE / "assemble.py", p, w, *extra)
             run(
                 SAM,
                 CODE / "cropped_actors.py",
@@ -283,7 +284,10 @@ def process(g, p, inputs):
         if args.assignment:
             actors, audit = read(p / "actor_tracks.json"), read(p / "identity.json")
             decision = read(args.assignment)
-            assign(actors, g, audit, decision)
+            if decision.get("excluded"):
+                require(decision["visual_review"]["association_sha256"] == digest(p / "association_input.json"),
+                        "Exclusion belongs to another tracking result")
+            assign(actors, g, audit, decision, read(p / "association_input.json"))
             correct_facing(actors, g, decision, base)
             save(p / "actor_tracks.json", actors)
             save(p / "identity.json", audit)
@@ -308,7 +312,10 @@ def process(g, p, inputs):
                 inputs=inputs,
                 gt_sha256=digest(gt),
                 sam_sha256=sam_hash,
-                disposition="visual_review" if issues else "automatic",
+                disposition="visual_review" if issues or args.bindings or (
+                    args.assignment and decision.get("excluded")
+                ) else "automatic",
+                bindings_sha256=digest(args.bindings) if args.bindings else None,
                 assignment_sha256=digest(args.assignment) if args.assignment else None,
                 files={f: digest(p / f) for f in FILES},
             ),
@@ -439,8 +446,10 @@ if __name__ == "__main__":
     mode.add_argument("--resume-evidence", action="store_true")
     mode.add_argument("--reuse-tracking", type=Path)
     parser.add_argument("--assignment", type=Path)
+    parser.add_argument("--bindings", type=Path)
     args = parser.parse_args()
-    if args.reuse_tracking or args.assignment:
+    require(not args.bindings or args.resume_evidence, "Bindings require prepared tracking")
+    if args.reuse_tracking or args.assignment or args.bindings:
         require(
             args.group_index is not None, "Choose a single group for shot assignments or replay"
         )
@@ -515,6 +524,11 @@ if __name__ == "__main__":
                         read(p / "tracking.json").get("assignment_sha256")
                         == (digest(args.assignment) if args.assignment else None),
                         "Assignment changed. Use a fresh output.",
+                    )
+                    require(
+                        read(p / "tracking.json").get("bindings_sha256")
+                        == (digest(args.bindings) if args.bindings else None),
+                        "Bindings changed. Use a fresh output.",
                     )
                     done = read(marker)
                     require(done.get("outputs"), "Missing output checksums")

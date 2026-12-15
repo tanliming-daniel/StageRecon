@@ -46,3 +46,9 @@ cut_identity.json 中 links 依次记录从零起算的镜头编号、段内 ID 
 * --assignment 指向单组复核文件，shots 是原镜头键，links 是原始关联列表，ids 依关联顺序指定修正后的段内 ID。同镜不能合并两个角色。facing 可按镜头修正冻结的头朝向，用相机坐标系下的帧、水平角和俯角关键点插值。
 * 自动校验告警不会消失。外观变化造成的误报可通过明确的 visual_review 给出逐镜复判。记录修正后的 links、镜头键、观察帧、复核者、原因、复核图及关联输入摘要。缺少观测证据时不可用标签放行。记录在 cut_identity.json，tracking.json 中的 disposition 区分自动和视觉复核，统计时分别列出。保留对应复核图供独立查验。
 * 渲染时隐藏未出场的跨镜占位姿态。持续遮挡会生成 visibility_report.json，记录沿相机射线校正的比例和遮挡资产。对正反打、边缘入画和复杂遮挡仍须抽查成片。
+
+### 逐镜人工复判
+
+当两个候选有歧义时，可在 --resume-evidence 下用 --bindings 指定该镜局部轨迹对应的 SAM3 轨迹。文件需提供 shots、association_sha256、reviewer、sheet_sha256 和 choices，每项记录 cut、local、raw、frame、reason。只接受具有足够重叠的分割候选。首帧局部框与次帧开始的连续分割匹配时也须复判。
+
+对已逐帧核实的道具误检，可以在 --assignment 中将对应 ids 项设为 null，另附 excluded 记录（index、frame、reason）及 visual_review。每个镜头必须仍有真实演员。原始分割、排除原因和映射保留在组目录中。
