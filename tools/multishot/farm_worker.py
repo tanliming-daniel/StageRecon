@@ -120,6 +120,7 @@ def render(archive, p, gpu, blender, scene):
             "preview.mp4",
             "comparison.mp4",
             "identity.json",
+            "cut_identity.json",
             "shots.json",
             "tracking.json",
             "association_input.json",
@@ -132,6 +133,7 @@ def render(archive, p, gpu, blender, scene):
                     gpu=gpu,
                     fps=fps,
                     archive_sha256=digest(archive),
+                    tracking_method=info["method"],
                     scene_sha256=digest(scene),
                     outputs={f: digest(p / f) for f in ["preview.mp4", "comparison.mp4"]},
                 )
@@ -179,7 +181,8 @@ if __name__ == "__main__":
                     checked[archive] = signature
                     done = json.loads((p / "complete.json").read_text())
                     if (
-                        done.get("archive_sha256") != digest(archive)
+                        done.get("tracking_method") != "sam3-full-sequence-v2"
+                        or done.get("archive_sha256") != digest(archive)
                         or done.get("scene_sha256") != digest(root / "base.blend")
                         or any(done.get("outputs", {}).get(f.name) != digest(f) for f in files[-2:])
                     ):

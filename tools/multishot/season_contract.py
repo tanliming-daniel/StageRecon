@@ -94,10 +94,104 @@ def check_sam(sam, shots):
     return n
 
 
+CUT_VERSION = "dinov2-vits14-reg-cut-v1"
+WEIGHTS_SHA = "f433177089a681826f849f194ece3bb48f4d63fb38d32fc837e3dc7a4e5641fb"
+
+
+def cut_issues(links, samples, scores):
+    """Replay the decision without torch on the render worker. Each link is
+    [shot index, final ID, raw SAM ID]. Never take SAM continuity as proof.
+    """
+    require(len(samples) == len(links), "Missing shot samples")
+    require(
+        len({(s, tid) for s, tid, raw in links}) == len(links),
+        "Duplicate sequence ID within a shot",
+    )
+    require(
+        len({(s, raw) for s, tid, raw in links}) == len(links), "Duplicate SAM ID within a shot"
+    )
+    issues = []
+    sim = {}
+    for i, j, score in scores:
+        require(
+            0 <= i < j < len(links) and (i, j) not in sim and -1 <= score <= 1,
+            "Invalid cut similarity",
+        )
+        sim[i, j] = sim[j, i] = score
+    by_id = {}
+    for i, (shot, tid, _) in enumerate(links):
+        by_id.setdefault(tid, set()).add(shot)
+        if len(samples[i]) < 3:
+            issues.append(["insufficient_evidence", i])
+    # Compare every pair, including the return shot in A/B/A. A single
+    # persistent proxy has no competing track to disambiguate the reverse.
+    for i, (s, a, _) in enumerate(links):
+        for j, (t, b, _) in enumerate(links[:i]):
+            if s == t or min(len(samples[i]), len(samples[j])) < 3:
+                continue
+            require((i, j) in sim, "Missing cross-shot comparison")
+            score = sim[i, j]
+            if a != b:
+                if score >= 0.85 and by_id[a].isdisjoint(by_id[b]):
+                    issues.append(["possible_fragment", j, i])
+                continue
+            anchored = any(by_id[a] & scenes for tid, scenes in by_id.items() if tid != a)
+            floor = 0.31 if anchored else 0.68
+            if score < floor:
+                issues.append(["weak_continuity", j, i])
+            for k, (other, c, _) in enumerate(links):
+                if other != t or c == a or (i, k) not in sim:
+                    continue
+                # If both actors reappear compare the whole assignment,
+                # not just a single ambiguous face or a turned back.
+                peer = next((m for m, (u, d, _) in enumerate(links) if u == s and d == c), None)
+                if peer is not None:
+                    if (peer, j) in sim and (peer, k) in sim and a < c:
+                        gain = sim[i, k] + sim[peer, j] - score - sim[peer, k]
+                        if gain >= 0.20:
+                            issues.append(["possible_swap", j, i, k, peer])
+                elif sim[i, k] >= max(0.55, score + 0.15):
+                    issues.append(["better_match", j, i, k])
+            for k, (other, c, _) in enumerate(links):
+                if (
+                    other == s
+                    and t not in by_id[c]
+                    and sim.get((j, k), -1) >= max(0.55, score + 0.15)
+                ):
+                    issues.append(["better_match", i, j, k])
+    return issues
+
+
+def shot_links(shots, audit):
+    order = {s["key"]: i for i, s in enumerate(shots)}
+    return [[order[r["shot"]], r["sequence_id"], r["sam_id"]] for r in audit]
+
+
+def verify_cuts(report, shots, audit, evidence):
+    links = shot_links(shots, audit)
+    require(
+        report["method"] == CUT_VERSION
+        and report["weights"] == WEIGHTS_SHA
+        and report["links"] == links,
+        "Stale cross-shot evidence",
+    )
+    for (s, _, raw), frames in zip(links, report["samples"], strict=True):
+        start = shots[s]["lo"] - shots[0]["lo"]
+        end = shots[s]["hi"] - shots[0]["lo"]
+        require(
+            len(set(frames)) == len(frames)
+            and all(start <= i <= end and i in evidence[raw] for i in frames),
+            "Invalid shot sample",
+        )
+    issues = cut_issues(links, report["samples"], report["scores"])
+    require(not issues and report["issues"] == issues, f"Cross-shot identity review: {issues}")
+
+
 FILES = (
     "shots.json",
     "actor_tracks.json",
     "identity.json",
+    "cut_identity.json",
     "camera_track.json",
     "timeline.json",
     "association_input.json",
@@ -106,7 +200,7 @@ FILES = (
 
 def verify(folder, scene):
     info = read(folder / "tracking.json")
-    require(info["method"] == "sam3-full-sequence-v1", "Wrong tracking mode")
+    require(info["method"] == "sam3-full-sequence-v2", "Missing v2 cross-shot validation")
     require(info["scene"] == digest(scene), "Scene mismatch")
     for f in FILES:
         require(info["files"][f] == digest(folder / f), f"Stale {f}")
@@ -143,4 +237,6 @@ def verify(folder, scene):
             seen = evidence.get(link["sam_id"], set())
             require(any(start <= i < end for i in seen), "ID has no SAM3 evidence in this shot")
         start = end
+    require({r["sequence_id"] for r in audit} == actor_ids, "Unlinked actor")
+    verify_cuts(read(folder / "cut_identity.json"), shots, audit, evidence)
     return info

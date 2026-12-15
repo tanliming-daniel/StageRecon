@@ -207,12 +207,15 @@ def process(g, p, inputs):
             "--extractor",
             REPO / "tools/extract_person_tracks_sam3.py",
         )
+        run(BODY, CODE / "cut_identity.py", p, frames, HUB)
+        issues = read(p / "cut_identity.json")["issues"]
+        require(not issues, f"Cross-shot identity review: {issues}")
         save(p / "timeline.json", dict(frames=n, fps=str(fps)))
         require(inputs == fingerprint(g), "Inputs changed during processing")
         save(
             p / "tracking.json",
             dict(
-                method="sam3-full-sequence-v1",
+                method="sam3-full-sequence-v2",
                 scene=scene_hash,
                 inputs=inputs,
                 gt_sha256=digest(gt),
@@ -355,6 +358,7 @@ if __name__ == "__main__":
         "output",
         "sam_python",
         "body_python",
+        "identity_hub",
         "blender",
         "exclude_episodes",
     }
@@ -366,6 +370,7 @@ if __name__ == "__main__":
     scene_hash = digest(scene)
     SAM = root / cfg.get("sam_python", "../sm3r/bin/python")
     BODY = root / cfg.get("body_python", "../flowhmr/.venv/bin/python")
+    HUB = root / cfg.get("identity_hub", "../torch_cache/hub")
     BLENDER = root / cfg.get("blender", "../blender-5.1.1-linux-x64/blender")
     export = args.export or os.getenv("MULTISHOT_EXPORT") == "1"
     shard = int(os.getenv("MULTISHOT_SHARD", "0"))
