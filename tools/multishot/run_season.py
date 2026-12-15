@@ -284,6 +284,10 @@ def process(g, p, inputs):
         if args.assignment:
             actors, audit = read(p / "actor_tracks.json"), read(p / "identity.json")
             decision = read(args.assignment)
+            if decision.get("restore"):
+                from presence import restore
+                require(args.resume_evidence, "Restoration requires original prepared evidence")
+                restore(actors, g, audit, p, w, decision, base)
             if decision.get("excluded"):
                 require(decision["visual_review"]["association_sha256"] == digest(p / "association_input.json"),
                         "Exclusion belongs to another tracking result")
@@ -313,7 +317,7 @@ def process(g, p, inputs):
                 gt_sha256=digest(gt),
                 sam_sha256=sam_hash,
                 disposition="visual_review" if issues or args.bindings or (
-                    args.assignment and decision.get("excluded")
+                    args.assignment and (decision.get("excluded") or decision.get("restore"))
                 ) else "automatic",
                 bindings_sha256=digest(args.bindings) if args.bindings else None,
                 assignment_sha256=digest(args.assignment) if args.assignment else None,

@@ -145,3 +145,39 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual(match(local, sam, 0, 1)[1]["status"], "unmatched")
         sam[9][3]["bbox_xyxy"] = [300, 200, 430, 600]
         self.assertEqual(match(local, sam, 0, 10)[1]["status"], "unmatched")
+
+    def test_reviewed_entry_requires_bound_sam_and_body_evidence(self):
+        from presence import restore
+        from season_contract import digest
+
+        shots = [dict(key="a",lo=0,hi=1),dict(key="b",lo=2,hi=16)]
+        actors = dict(tracks=[],proxy_convention=dict(up_world=[0,-1,0],height_world=1.7))
+        cams = [dict(world_to_camera_rotation=[[1,0,0],[0,1,0],[0,0,1]],
+                     world_to_camera_translation=[0,0,0],
+                     intrinsics=[[550,0,320],[0,550,200],[0,0,1]],frame_name=str(i))
+                for i in range(17)]
+        cameras = dict(frames=cams,scene_frame=dict(units_per_meter=1))
+        pose = dict(track=5,uv=[[50,50]]*7,xyz=[[0,0,3]]*7,support=[-1]*5+[12,12])
+        review = dict(shots=["a","b"],reviewer="test",sheet_sha256="e"*64,
+                      reason="standing person at left",association_sha256="d"*64)
+        decision = dict(visual_review=review,restore=[dict(cut=1,raw=5,actor=5,
+                        head_keys=[[2,50,50,20],[6,52,49,20],[16,55,50,20]])],
+                        facing=[dict(shot=1,actor=5)])
+        audit = []
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp)
+            a = p/"association_input.json"
+            a.write_text(json.dumps(dict(tracks=[dict(track_id=5,frames=list(data(17).values()))])))
+            with self.assertRaises(ValueError):
+                restore(actors,shots,audit,p,p,decision,cameras)
+            review["association_sha256"] = digest(a)
+            (p/"body.json").write_text(json.dumps(dict(rows=[])))
+            with self.assertRaises(ValueError):
+                restore(actors,shots,audit,p,p,decision,cameras)
+            (p/"body.json").write_text(json.dumps(dict(rows=[dict(pose,frame=i) for i in [2,8,16]])))
+            restore(actors,shots,audit,p,p,decision,cameras)
+            self.assertEqual(len(actors["tracks"][0]["frames"]),17)
+            self.assertEqual(audit[0]["sam_id"],5)
+            self.assertEqual(audit[0]["shot"],"b")
+            with self.assertRaises(ValueError):
+                restore(actors,shots,audit,p,p,decision,cameras)

@@ -52,3 +52,5 @@ cut_identity.json 中 links 依次记录从零起算的镜头编号、段内 ID 
 当两个候选有歧义时，可在 --resume-evidence 下用 --bindings 指定该镜局部轨迹对应的 SAM3 轨迹。文件需提供 shots、association_sha256、reviewer、sheet_sha256 和 choices，每项记录 cut、local、raw、frame、reason。只接受具有足够重叠的分割候选。首帧局部框与次帧开始的连续分割匹配时也须复判。
 
 对已逐帧核实的道具误检，可以在 --assignment 中将对应 ids 项设为 null，另附 excluded 记录（index、frame、reason）及 visual_review。每个镜头必须仍有真实演员。原始分割、排除原因和映射保留在组目录中。
+
+对已分割且有独立人体测量支持的漏显角色，--resume-evidence 和 --assignment 可配合 restore 列表使用。每项给出镜头 cut、分割轨迹 raw 和修正前的段内 actor。新增关联按顺序追加到 links。裁边或背对镜头时可附 head_keys（段内帧号、像素中心 x 和 y、像素半径），头部旋转不可测时须提供 facing。校验保留原始图像证据摘要，拒绝覆盖同镜已有角色、缺少分割和人体支持的新增项。
